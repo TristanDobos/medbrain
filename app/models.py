@@ -42,13 +42,16 @@ class SourceMessage(Base):
     source_type: Mapped[str] = mapped_column(String(5))
     # File path as listed in the manifest, e.g. "hl7/0002.hl7".
     source_ref: Mapped[str] = mapped_column(String(255))
+    # HL7 MSH-10 or DASTA id_soubor; FHIR files have none. Senders can repeat it.
+    message_id: Mapped[str | None] = mapped_column(String(64))
     received_at: Mapped[datetime] = mapped_column(Timestamp)
 
 
 class MedicationOrder(Base):
     __tablename__ = "medication_orders"
     __table_args__ = (
-        UniqueConstraint("order_id", "version"),
+        # DASTA can change an order's status without raising its version.
+        UniqueConstraint("order_id", "version", "source_message_id"),
         CheckConstraint("status IN ('platna', 'ukoncena')", name="status_valid"),
     )
 
