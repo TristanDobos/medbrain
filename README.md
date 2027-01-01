@@ -1,0 +1,72 @@
+# MedBrain
+
+## Deduplication and conflicts
+
+A dose can be reported twice: by the dispensing box (HL7) and by the nurses' app
+(FHIR). `GET /patients/{patient_id}/medications` returns each administration as one
+event holding one or two reports.
+
+### Matching rule
+
+Two reports are paired when all of these hold:
+
+- same patient;
+- same SÚKL code, after padding to seven digits;
+- one from HL7 and one from FHIR;
+- administration times at most five minutes apart (exactly five counts).
+
+Pairing is one-to-one and deterministic: the closest pair is taken first, and ties are
+broken by time and source IDs, never by import order or database IDs.
+
+Doses are not part of the rule. When a pair reports different doses (after conversion
+to mg), the event has `"conflicts": ["dose"]`. Both reports keep their own dose, time
+and source reference, and neither is selected as correct.
+
+Matching happens at query time, on the reports as known at `known_at`. Deleted and
+entered-in-error reports are excluded first. A pair is listed if either report falls in
+the 24-hour window.
+
+### Response fields
+
+| Field | Meaning |
+| --- | --- |
+| `matched` | the event has both an HL7 and a FHIR report |
+| `conflicts` | what the two reports disagree on (currently only `dose`) |
+| `ambiguous_match` | another pairing was possible; a person should check |
+| `reports` | the original reports, each with its source reference |
+
+## Limitations
+
+A match is a suggestion based on patient, drug and time. It is not proof.
+
+### False matches
+
+- Two real doses of the same drug within five minutes, one reported only by the box and
+  the other only by a nurse, are merged into one event. One dose is then hidden from a
+  count of events.
+- A wrong patient or drug code in one source can pair it with an unrelated report.
+- A merged dose conflict may really be two part-doses (2.5 mg + 2.5 mg, or 5 mg and an
+  extra 2.5 mg) and not one disputed dose.
+
+### Ambiguous candidates
+
+- When reports have more than one possible partner, every report linked to them is
+  marked `ambiguous_match` and the response carries an `ambiguous_match` warning.
+- Closest-first does not maximise the number of pairs. With HL7 at 0 and 4 minutes and
+  FHIR at 3 and 8, it pairs 4 with 3 and leaves 0 and 8 single, although 0–3 and 4–8
+  would both be within tolerance.
+- An HL7 time in the repeated hour of 25 October (no UTC time stored) is never paired.
+  It is flagged along with any FHIR report near either reading, so the same dose can
+  appear twice.
+
+### Missed matches
+
+- Times more than five minutes apart, for example a nurse recording a dose from memory,
+  a wrong device clock, or a time entered with the wrong UTC offset.
+- A wrong or substituted SÚKL code, including a different package or a generic of the
+  same substance. Active substances are not compared.
+- A report without a patient identifier is never matched. It appears only as an
+  `unattributed_administrations` warning.
+- Two reports from the same source are never merged, even if one is a double entry
+  under a new ID.
+- Differences in anything other than dose (route, status, order) are not checked.

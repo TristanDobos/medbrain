@@ -15,7 +15,8 @@ def hl7(message_id="M1", sent="20261024081200", at="20261024080500", action="A",
     ]).encode()
 
 
-def fhir(version="1", status="completed", birth_number="000101 / 0009", note=None) -> bytes:
+def fhir(version="1", status="completed", birth_number="000101 / 0009", note=None,
+         dose="0.005", at="2026-10-24T06:07:00Z") -> bytes:
     resource = {
         "resourceType": "MedicationAdministration",
         "id": "ma-1",
@@ -27,8 +28,8 @@ def fhir(version="1", status="completed", birth_number="000101 / 0009", note=Non
         "subject": {
             "identifier": {"system": "https://example.cz/rodne-cislo", "value": birth_number}
         },
-        "effectiveDateTime": "2026-10-24T06:07:00Z",
-        "dosage": {"dose": {"value": 0.005, "unit": "g", "code": "g"}},
+        "effectiveDateTime": at,
+        "dosage": {"dose": {"value": float(dose), "unit": "g", "code": "g"}},
     }
     if note:
         resource["note"] = [{"text": note}]

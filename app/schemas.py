@@ -43,6 +43,20 @@ class Administration(BaseModel):
     source: SourceReference
 
 
+class AdministrationEvent(BaseModel):
+    """One administration: a single report, or an HL7 and FHIR pair.
+
+    No dose or time is chosen for a pair; read them from each report.
+    """
+
+    sukl_code: str
+    matched: bool
+    conflicts: list[str]
+    # Another pairing was possible; a person should check it.
+    ambiguous_match: bool
+    reports: list[Administration]
+
+
 class Warning(BaseModel):
     code: str
     message: str
@@ -54,5 +68,5 @@ class Medications(BaseModel):
     at: datetime
     known_at: datetime
     prescriptions: list[Prescription]
-    administrations: list[Administration]
+    administrations: list[AdministrationEvent]
     warnings: list[Warning]

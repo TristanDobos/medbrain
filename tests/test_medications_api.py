@@ -42,6 +42,10 @@ def received(minutes):
 AT = "2026-10-24T12:00:00+02:00"
 
 
+def box_ids(body):
+    return [r["administration_id"] for e in body["administrations"] for r in e["reports"]]
+
+
 def test_late_arrival_changes_only_later_knowledge(make_database, client_for):
     """A dose given at 08:05 reaches us hours later."""
     sessions = make_database()
@@ -54,10 +58,10 @@ def test_late_arrival_changes_only_later_knowledge(make_database, client_for):
 
     # The past answer is unchanged, to the byte.
     assert ask(client, AT, received(0)) == before
-    assert [a["administration_id"] for a in before["administrations"]] == ["BOX-1"]
+    assert box_ids(before) == ["BOX-1"]
     after = ask(client, AT, received(60))  # the cut-off includes its own instant
-    assert [a["administration_id"] for a in after["administrations"]] == ["BOX-1", "BOX-2"]
-    assert after["administrations"][1]["source"] == {
+    assert box_ids(after) == ["BOX-1", "BOX-2"]
+    assert after["administrations"][1]["reports"][0]["source"] == {
         "type": "hl7",
         "ref": "hl7/late.hl7",
         "message_id": "M2",
@@ -77,12 +81,39 @@ def test_late_corrections_and_order_changes(make_database, client_for):
     ])
     client = client_for(sessions)
     before, after = ask(client, AT, received(50)), ask(client, AT, received(100))
-    assert len(before["administrations"]) == 2 and after["administrations"] == []
+    (pair,) = before["administrations"]  # the box and nurse reports of one dose
+    assert pair["matched"] and len(pair["reports"]) == 2
+    assert after["administrations"] == []
     assert before["prescriptions"][0]["status"] == "platna"
     assert before["prescriptions"][0]["source"]["ref"] == "dasta/1.xml"
     # Stopped without an end date, so it no longer counts.
     assert after["prescriptions"] == []
     assert ask(client, AT, received(-1))["prescriptions"] == []
+
+
+def test_late_second_report_becomes_a_dose_conflict(make_database, client_for):
+    sessions = make_database()
+    load(sessions, [
+        ("hl7/a.hl7", 0, samples.hl7("M1", dose="5")),
+        # 08:07 local against 08:05, reporting half the dose, received later.
+        ("fhir/1.json", 60, samples.fhir("1", dose="0.0025", at="2026-10-24T06:07:00Z")),
+    ])
+    client = client_for(sessions)
+
+    (alone,) = ask(client, AT, received(0))["administrations"]
+    assert not alone["matched"] and alone["conflicts"] == []
+
+    (pair,) = ask(client, AT, received(60))["administrations"]
+    assert pair["matched"] and pair["conflicts"] == ["dose"] and not pair["ambiguous_match"]
+    assert [(r["source_system"], r["dose_value"], r["source"]["ref"]) for r in pair["reports"]] == [
+        ("hl7", "5.0000", "hl7/a.hl7"),
+        ("fhir", "2.5000", "fhir/1.json"),
+    ]
+    assert "dose_value" not in pair  # neither value is selected
+
+    # The window ends between the two times: the pair stays whole.
+    (edge,) = ask(client, "2026-10-24T06:06:00Z", received(60))["administrations"]
+    assert edge == pair
 
 
 def test_window_and_ambiguous_time(make_database, client_for):
@@ -93,7 +124,8 @@ def test_window_and_ambiguous_time(make_database, client_for):
 
     # 02:30 local is 00:30 or 01:30 UTC.
     result = ask(client, "2026-10-25T00:45:00Z", received(3000))
-    (dose,) = result["administrations"]
+    (event,) = result["administrations"]
+    (dose,) = event["reports"]
     assert dose["administered_at"] is None and len(dose["administered_at_candidates"]) == 2
     assert [w["code"] for w in result["warnings"]] == ["ambiguous_time"]
     for at in ("2026-10-25T00:29:00Z", "2026-10-26T01:30:00Z"):
