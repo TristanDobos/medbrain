@@ -2,8 +2,9 @@
 
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel, Field
 
 
 class SourceReference(BaseModel):
@@ -70,3 +71,34 @@ class Medications(BaseModel):
     prescriptions: list[Prescription]
     administrations: list[AdministrationEvent]
     warnings: list[Warning]
+
+
+class Question(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+    at: AwareDatetime
+    known_at: AwareDatetime
+
+
+class AnswerFact(BaseModel):
+    fact_id: str
+    kind: str
+    text: str
+    source_ids: list[str]
+
+
+class AnswerSource(SourceReference):
+    source_id: str
+
+
+class Answer(BaseModel):
+    """`answer` is rendered from `facts`; the model writes none of it."""
+
+    status: Literal["answered", "refused", "insufficient_information", "abstained"]
+    reason: str | None
+    answer: str
+    facts: list[AnswerFact]
+    sources: list[AnswerSource]
+    warnings: list[Warning]
+    at: datetime
+    known_at: datetime
+    model: str

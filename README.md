@@ -70,3 +70,60 @@ A match is a suggestion based on patient, drug and time. It is not proof.
 - Two reports from the same source are never merged, even if one is a double entry
   under a new ID.
 - Differences in anything other than dose (route, status, order) are not checked.
+
+## Asking questions
+
+`POST /patients/{patient_id}/ask` answers factual questions with a local
+[Ollama](https://ollama.com) model.
+
+```bash
+ollama pull qwen3:8b
+python -m uvicorn app.main:app
+curl http://localhost:8000/patients/8/ask -H 'Content-Type: application/json' -d '{
+  "question": "What dose of warfarin was administered?",
+  "at": "2026-10-24T12:00:00+02:00",
+  "known_at": "2026-10-24T12:00:00+02:00"
+}'
+```
+
+`OLLAMA_URL`, `OLLAMA_MODEL` and `OLLAMA_TIMEOUT` can be set in `.env`. Patient facts
+are sent to `OLLAMA_URL`, so keep it local.
+
+### What the model does and does not do
+
+1. Questions about identity or clinical judgment are refused by keyword rules.
+2. Facts come from the medications query, so nothing received after `known_at` is used.
+3. A drug named in the question narrows the facts, in Python.
+4. The model receives the question and those facts, without notes, patient IDs or file
+   names. It returns a status and fact and source IDs, and no answer text.
+5. Any unknown ID, mismatched source or extra field makes the service abstain.
+6. The model's selection only decides between doses and prescriptions. Every fact of
+   that kind for the asked drugs is listed, and Python writes each sentence.
+
+`status` is `answered`, `refused`, `insufficient_information` or `abstained`.
+
+### Limitations
+
+- A valid citation shows that a fact is in the data, not that it answers the question.
+- Answers list facts. They do not count, compare or give yes or no.
+- The model can wrongly report insufficient information, or wrongly refuse.
+- The question's wording does not change the time range: only `at` and `known_at` do.
+- Drug recognition uses the first word of the product name. Substance names in other
+  spellings, brand names and classes ("blood thinner") are not recognised.
+- The refusal rules are English and Czech keywords and can be phrased around.
+- Drug names and dosage text come from the source systems and are shown as received.
+- There is no authentication.
+
+## Evaluation
+
+With Ollama running and the data imported:
+
+```bash
+python -m scripts.evaluate                    # or: --model another-model
+```
+
+The cases are in `eval/questions.json`. Each also checks that no birth number appears
+and that nothing received after `known_at` is cited. The set is small and was written
+alongside the code, so passing it is not evidence of general safety.
+
+`python -m pytest` tests the checks around the model without needing Ollama.
