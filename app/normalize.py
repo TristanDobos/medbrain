@@ -59,14 +59,8 @@ def parse_iso_utc(value: str) -> datetime:
     return parsed.astimezone(UTC)
 
 
-def resolve_local(value: str, not_after: datetime) -> tuple[datetime | None, str]:
-    """Convert an HL7 local timestamp (YYYYMMDDHHMMSS) to UTC.
-
-    `not_after` is a moment by which the event must already have happened, such as
-    the reception time. It is the only evidence used to settle a repeated hour.
-
-    Returns (utc, "exact"), (utc, "resolved_by_reception") or (None, "ambiguous").
-    """
+def local_candidates(value: str) -> list[datetime]:
+    """All UTC instants a local HL7 timestamp can mean: two in the repeated hour."""
     naive = datetime.strptime(value, "%Y%m%d%H%M%S")
     candidates = set()
     for fold in (0, 1):
@@ -75,8 +69,20 @@ def resolve_local(value: str, not_after: datetime) -> tuple[datetime | None, str
             candidates.add(utc)
     if not candidates:
         raise ValueError("local time does not exist (clocks moved forward)")
+    return sorted(candidates)
+
+
+def resolve_local(value: str, not_after: datetime) -> tuple[datetime | None, str]:
+    """Convert an HL7 local timestamp (YYYYMMDDHHMMSS) to UTC.
+
+    `not_after` is a moment by which the event must already have happened, such as
+    the reception time. It is the only evidence used to settle a repeated hour.
+
+    Returns (utc, "exact"), (utc, "resolved_by_reception") or (None, "ambiguous").
+    """
+    candidates = local_candidates(value)
     if len(candidates) == 1:
-        return candidates.pop(), "exact"
+        return candidates[0], "exact"
     possible = [c for c in candidates if c <= not_after + CLOCK_SKEW]
     if len(possible) == 1:
         return possible[0], "resolved_by_reception"

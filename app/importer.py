@@ -1,9 +1,9 @@
 """Idempotent, order-independent persistence of parsed source messages.
 
-A record's identity includes a fingerprint of its content, so a repeated delivery
-changes nothing and every distinct state is kept. When several files carry the same
-state, the one received first is its source. Which state is current is decided by
-the views in app/views.py, never by import order.
+Importing a file again changes nothing. Orders are kept once per export. An
+administration is identified by a fingerprint of its content, and when several files
+carry the same content, the one received first is its source. Which state applies is
+decided by app/views.py, never by import order.
 """
 
 import hashlib
@@ -69,27 +69,36 @@ def _patient_id(session: Session, pseudonym: str | None) -> int | None:
 def _store(session: Session, record, source: SourceMessage, exported_at) -> None:
     values = asdict(record)
     values["patient_id"] = _patient_id(session, values.pop("pseudonym"))
-    values["fingerprint"] = _fingerprint(record)
-
     if isinstance(record, OrderRecord):
-        model = MedicationOrder
-        identity = ("order_id", "version", "fingerprint")
+        _store_order(session, values | {"exported_at": exported_at}, source)
     else:
-        model = MedicationAdministration
-        identity = ("source_system", "administration_id", "fingerprint")
-
-    row = session.scalar(select(model).filter_by(**{name: values[name] for name in identity}))
-    if row is None:
-        row = model(**values, source_message_id=source.id)
-        if exported_at:
-            row.last_exported_at = exported_at
-        session.add(row)
-    else:
-        first = session.get(SourceMessage, row.source_message_id)
-        if (source.received_at, source.source_ref) < (first.received_at, first.source_ref):
-            for name, value in values.items():
-                setattr(row, name, value)
-            row.source_message_id = source.id
-        if exported_at:
-            row.last_exported_at = max(row.last_exported_at, exported_at)
+        _store_administration(session, values | {"fingerprint": _fingerprint(record)}, source)
     session.flush()
+
+
+def _store_order(session: Session, values: dict, source: SourceMessage) -> None:
+    """One row per export, so that the state known at any past moment can be rebuilt."""
+    row = session.scalar(
+        select(MedicationOrder).filter_by(
+            order_id=values["order_id"], version=values["version"], source_message_id=source.id
+        )
+    )
+    if row is None:
+        session.add(MedicationOrder(**values, source_message_id=source.id))
+    elif any(getattr(row, name) != value for name, value in values.items()):
+        raise ValueError("order differs from what was imported from this file before")
+
+
+def _store_administration(session: Session, values: dict, source: SourceMessage) -> None:
+    identity = ("source_system", "administration_id", "fingerprint")
+    row = session.scalar(
+        select(MedicationAdministration).filter_by(**{name: values[name] for name in identity})
+    )
+    if row is None:
+        session.add(MedicationAdministration(**values, source_message_id=source.id))
+        return
+    first = session.get(SourceMessage, row.source_message_id)
+    if (source.received_at, source.source_ref) < (first.received_at, first.source_ref):
+        for name, value in values.items():
+            setattr(row, name, value)
+        row.source_message_id = source.id

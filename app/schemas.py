@@ -1,0 +1,58 @@
+"""Response shapes of the API. All times are UTC."""
+
+from datetime import datetime
+from decimal import Decimal
+
+from pydantic import BaseModel
+
+
+class SourceReference(BaseModel):
+    type: str
+    ref: str
+    message_id: str | None
+    received_at: datetime
+
+
+class Prescription(BaseModel):
+    order_id: str
+    version: int
+    status: str
+    sukl_code: str
+    drug_name: str
+    dosage: str
+    route: str
+    valid_from: datetime
+    valid_to: datetime | None
+    recorded_at: datetime
+    source: SourceReference
+
+
+class Administration(BaseModel):
+    source_system: str
+    administration_id: str
+    order_id: str | None
+    source_version: int | None
+    status: str
+    sukl_code: str
+    dose_value: Decimal
+    dose_unit: str
+    # NULL when the local time is ambiguous; the candidates are then listed.
+    administered_at: datetime | None
+    time_status: str
+    administered_at_candidates: list[datetime] | None = None
+    source: SourceReference
+
+
+class Warning(BaseModel):
+    code: str
+    message: str
+    sources: list[SourceReference]
+
+
+class Medications(BaseModel):
+    patient_id: int
+    at: datetime
+    known_at: datetime
+    prescriptions: list[Prescription]
+    administrations: list[Administration]
+    warnings: list[Warning]

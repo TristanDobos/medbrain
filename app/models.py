@@ -51,8 +51,9 @@ class SourceMessage(Base):
 class MedicationOrder(Base):
     __tablename__ = "medication_orders"
     __table_args__ = (
-        # DASTA can change an order's status without raising its version.
-        UniqueConstraint("order_id", "version", "fingerprint"),
+        # One row per export that showed the order: DASTA can change a status without
+        # raising the version, and past queries need what each export said.
+        UniqueConstraint("order_id", "version", "source_message_id"),
         CheckConstraint("status IN ('platna', 'ukoncena')", name="status_valid"),
     )
 
@@ -69,9 +70,8 @@ class MedicationOrder(Base):
     valid_from: Mapped[datetime] = mapped_column(Timestamp)
     valid_to: Mapped[datetime | None] = mapped_column(Timestamp)
     recorded_at: Mapped[datetime] = mapped_column(Timestamp)
-    # Latest export that still showed this state.
-    last_exported_at: Mapped[datetime] = mapped_column(Timestamp)
-    fingerprint: Mapped[str] = mapped_column(String(64))
+    # DASTA dat_vb of the export this row comes from.
+    exported_at: Mapped[datetime] = mapped_column(Timestamp)
 
 
 class MedicationAdministration(Base):
