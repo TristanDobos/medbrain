@@ -1,6 +1,6 @@
 """Database tables.
 
-No names, birth numbers, free-text notes or raw message bodies are stored.
+No names, birth numbers or raw message bodies are stored. Notes are redacted first.
 """
 
 from datetime import datetime
@@ -12,6 +12,7 @@ from sqlalchemy import (
     ForeignKey,
     Numeric,
     String,
+    Text,
     UniqueConstraint,
     func,
 )
@@ -51,7 +52,7 @@ class MedicationOrder(Base):
     __tablename__ = "medication_orders"
     __table_args__ = (
         # DASTA can change an order's status without raising its version.
-        UniqueConstraint("order_id", "version", "source_message_id"),
+        UniqueConstraint("order_id", "version", "fingerprint"),
         CheckConstraint("status IN ('platna', 'ukoncena')", name="status_valid"),
     )
 
@@ -68,16 +69,25 @@ class MedicationOrder(Base):
     valid_from: Mapped[datetime] = mapped_column(Timestamp)
     valid_to: Mapped[datetime | None] = mapped_column(Timestamp)
     recorded_at: Mapped[datetime] = mapped_column(Timestamp)
+    # Latest export that still showed this state.
+    last_exported_at: Mapped[datetime] = mapped_column(Timestamp)
+    fingerprint: Mapped[str] = mapped_column(String(64))
 
 
 class MedicationAdministration(Base):
     __tablename__ = "medication_administrations"
     __table_args__ = (
-        UniqueConstraint("source_system", "administration_id", "source_message_id"),
-        # HL7 has no version number; NULLs do not collide.
-        UniqueConstraint("source_system", "administration_id", "source_version"),
+        UniqueConstraint("source_system", "administration_id", "fingerprint"),
         CheckConstraint("source_system IN ('hl7', 'fhir')", name="source_system_valid"),
         CheckConstraint("action IN ('A', 'U', 'D')", name="action_valid"),
+        CheckConstraint(
+            "time_status IN ('exact', 'resolved_by_reception', 'ambiguous')",
+            name="time_status_valid",
+        ),
+        CheckConstraint(
+            "(administered_at IS NULL) = (time_status = 'ambiguous')",
+            name="ambiguous_has_no_time",
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -86,9 +96,10 @@ class MedicationAdministration(Base):
     administration_id: Mapped[str] = mapped_column(String(64))
     # FHIR meta.versionId.
     source_version: Mapped[int | None]
-    # FHIR meta.lastUpdated or HL7 MSH-7; orders the versions.
-    source_updated_at: Mapped[datetime] = mapped_column(Timestamp)
-    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), index=True)
+    # FHIR meta.lastUpdated or HL7 MSH-7. NULL if MSH-7 falls in a repeated hour.
+    source_updated_at: Mapped[datetime | None] = mapped_column(Timestamp)
+    # NULL when the source does not identify the patient.
+    patient_id: Mapped[int | None] = mapped_column(ForeignKey("patients.id"), index=True)
     source_message_id: Mapped[int] = mapped_column(ForeignKey("source_messages.id"))
     # Not a foreign key: orders are versioned and may arrive later.
     order_id: Mapped[str | None] = mapped_column(String(64), index=True)
@@ -96,6 +107,13 @@ class MedicationAdministration(Base):
     action: Mapped[str | None] = mapped_column(String(1))
     status: Mapped[str] = mapped_column(String(32))
     sukl_code: Mapped[str] = mapped_column(String(7))
-    administered_at: Mapped[datetime] = mapped_column(Timestamp)
+    # UTC. NULL when the local time is ambiguous; see administered_local.
+    administered_at: Mapped[datetime | None] = mapped_column(Timestamp)
+    # HL7 RXA-3 as sent (Europe/Prague wall clock).
+    administered_local: Mapped[str | None] = mapped_column(String(14))
+    time_status: Mapped[str] = mapped_column(String(24))
+    # Redacted free text. Untrusted input: never treat it as instructions.
+    note: Mapped[str | None] = mapped_column(Text)
+    fingerprint: Mapped[str] = mapped_column(String(64))
     dose_value: Mapped[Decimal | None] = mapped_column(Numeric(12, 4))
     dose_unit: Mapped[str | None] = mapped_column(String(16))
