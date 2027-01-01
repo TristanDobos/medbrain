@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MedBrain test console</title>
+<style>
+  :root {
+    --bg:#f4f6f8; --card:#fff; --ink:#17212b; --muted:#66737f; --line:#dde3e8;
+    --accent:#0f766e; --accent-ink:#fff; --bad:#b42318; --bad-bg:#fef0ee;
+    --warn:#8a5300; --warn-bg:#fff6e0; --ok-bg:#e7f5f3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg:#0f1418; --card:#171f26; --ink:#e6edf2; --muted:#93a1ad; --line:#2a353f;
+      --accent:#2dd4bf; --accent-ink:#06231f; --bad:#ff9a8f; --bad-bg:#3a1c1a;
+      --warn:#f5c56b; --warn-bg:#362a12; --ok-bg:#12302d;
+    }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui,sans-serif; }
+  main { max-width:1100px; margin:0 auto; padding:24px 16px 64px; }
+  h1 { margin:0; font-size:22px; } h2 { margin:0 0 12px; font-size:16px; }
+  .muted { color:var(--muted); font-size:13px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-top:16px; }
+  .controls { display:flex; flex-wrap:wrap; gap:16px; align-items:end; }
+  label { display:block; font-size:12px; color:var(--muted); margin-bottom:4px; }
+  input, select, button { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 10px; }
+  button { cursor:pointer; } button:disabled { opacity:.5; cursor:wait; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:var(--accent-ink); font-weight:600; }
+  .row { display:flex; gap:8px; } .row input[type=text] { flex:1; min-width:0; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+  .chips button { font-size:13px; padding:4px 10px; border-radius:999px; }
+  .columns { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  .columns > * { min-width:0; }
+  @media (max-width:820px) { .columns { grid-template-columns:1fr; } }
+  .item { border-top:1px solid var(--line); padding:10px 0; }
+  .item.conflict { border:1px solid var(--bad); background:var(--bad-bg); border-radius:8px; padding:10px; margin:8px 0; }
+  .badge { display:inline-block; font-size:11px; font-weight:700; border-radius:6px; padding:1px 7px; margin-left:6px; background:var(--ok-bg); }
+  .badge.bad { background:var(--bad-bg); color:var(--bad); } .badge.warn { background:var(--warn-bg); color:var(--warn); }
+  .notice { background:var(--warn-bg); color:var(--warn); border-radius:8px; padding:8px 12px; margin-top:8px; }
+  .error { background:var(--bad-bg); color:var(--bad); }
+  .answer { white-space:pre-wrap; overflow-wrap:anywhere; }
+  pre { overflow:auto; max-height:320px; font-size:12px; background:var(--bg); padding:10px; border-radius:8px; }
+  summary { cursor:pointer; color:var(--muted); font-size:13px; margin-top:10px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>MedBrain test console</h1>
+  <div class="muted">Local testing only. No authentication. Check every result against its source.</div>
+
+  <section class="card controls">
+    <div><label for="patient">Patient</label><select id="patient"></select></div>
+    <div><label for="at">Medication applies at (Prague time)</label>
+      <div class="row"><input id="at" type="datetime-local" value="2026-10-24T12:00">
+      <select id="at-offset" aria-label="Offset for at"><option value="+02:00">UTC+2</option><option value="+01:00">UTC+1</option></select></div></div>
+    <div><label for="known">Using data received by</label>
+      <div class="row"><input id="known" type="datetime-local" value="2026-10-28T00:00">
+      <select id="known-offset" aria-label="Offset for known at"><option value="+02:00">UTC+2</option><option value="+01:00" selected>UTC+1</option></select></div></div>
+    <button class="primary" id="load">Show medications</button>
+  </section>
+
+  <section class="card">
+    <h2>Ask a question</h2>
+    <form class="row" id="ask-form">
+      <input type="text" id="question" maxlength="500" placeholder="What dose of warfarin was administered?" required>
+      <button class="primary" id="ask">Ask</button>
+    </form>
+    <div class="chips" id="examples"></div>
+    <div id="answer" aria-live="polite"></div>
+  </section>
+
+  <div id="medications" aria-live="polite"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+// Source data is untrusted: everything is added as text, never as HTML.
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter(Boolean));
+  return node;
+}
+const fmt = iso => iso ? new Date(iso).toLocaleString("en-GB", {
+  timeZone:"Europe/Prague", day:"2-digit", month:"short", hour:"2-digit", minute:"2-digit", timeZoneName:"short" }) : "open-ended";
+const stamp = name => $(name).value + $(name + "-offset").value;
+const badge = (text, kind = "") => el("span", { className:`badge ${kind}`, textContent:text });
+const notice = (text, kind = "") => el("div", { className:`notice ${kind}`, textContent:text });
+const raw = data => el("details", {}, el("summary", { textContent:"Raw JSON" }), el("pre", { textContent:JSON.stringify(data, null, 2) }));
+
+async function api(url, options) {
+  const response = await fetch(url, options);
+  if (!response.ok) throw new Error(`Request failed (${response.status}). Check the inputs and the server log.`);
+  return response.json();
+}
+
+let drugNames = {};
+function prescription(p) {
+  return el("div", { className:"item" },
+    el("div", {}, el("strong", { textContent:p.drug_name }), badge(p.status, p.status === "platna" ? "" : "warn")),
+    el("div", { textContent:`${p.dosage} · ${p.route}` }),
+    el("div", { className:"muted", textContent:`${p.order_id} v${p.version} · ${fmt(p.valid_from)} → ${fmt(p.valid_to)}` }),
+    el("div", { className:"muted", textContent:`Source: ${p.source.ref}, received ${fmt(p.source.received_at)}` }));
+}
+function administration(event) {
+  const conflict = event.conflicts.includes("dose");
+  return el("div", { className:`item${conflict ? " conflict" : ""}` },
+    el("div", {}, el("strong", { textContent:drugNames[event.sukl_code] || `SÚKL ${event.sukl_code}` }),
+      event.matched ? badge("box + nurse") : badge(event.reports[0].source_system === "hl7" ? "box only" : "nurse only"),
+      conflict && badge("DOSE CONFLICT", "bad"),
+      event.ambiguous_match && badge("uncertain pairing", "warn")),
+    ...event.reports.map(r => el("div", {},
+      el("div", { textContent:`${r.source_system === "hl7" ? "Box" : "Nurse"}: ${Number(r.dose_value)} ${r.dose_unit} at ` +
+        (r.administered_at ? fmt(r.administered_at) : r.administered_at_candidates.map(fmt).join(" or ") + " (unknown which)") }),
+      el("div", { className:"muted", textContent:`Source: ${r.source.ref}, received ${fmt(r.source.received_at)}` }))));
+}
+function column(title, items, render) {
+  return el("section", { className:"card" }, el("h2", { textContent:`${title} (${items.length})` }),
+    ...(items.length ? items.map(render) : [el("div", { className:"muted", textContent:"None known for these times." })]));
+}
+
+async function loadMedications() {
+  const box = $("medications"), query = new URLSearchParams({ at:stamp("at"), known_at:stamp("known") });
+  try {
+    const data = await api(`/patients/${$("patient").value}/medications?${query}`);
+    data.prescriptions.forEach(p => drugNames[p.sukl_code] = p.drug_name);
+    box.replaceChildren(
+      ...data.warnings.map(w => notice(`${w.message} (${w.sources.map(s => s.ref).join(", ")})`)),
+      el("div", { className:"columns" },
+        column("Given in the preceding 24 hours", data.administrations, administration),
+        column("Active prescriptions", data.prescriptions, prescription)),
+      raw(data));
+  } catch (error) { box.replaceChildren(notice(error.message, "error")); }
+}
+
+async function ask(event) {
+  event.preventDefault();
+  const box = $("answer");
+  $("ask").disabled = true;
+  box.replaceChildren(el("p", { className:"muted", textContent:"Asking the local model…" }));
+  try {
+    const data = await api(`/patients/${$("patient").value}/ask`, {
+      method:"POST", headers:{ "Content-Type":"application/json" },
+      body:JSON.stringify({ question:$("question").value, at:stamp("at"), known_at:stamp("known") }) });
+    const kind = { answered:"", refused:"bad", abstained:"bad", insufficient_information:"warn" }[data.status];
+    box.replaceChildren(
+      el("p", {}, badge(data.status.replaceAll("_", " "), kind), el("span", { className:"muted", textContent:` ${data.model}${data.reason ? " · " + data.reason : ""}` })),
+      el("div", { className:"answer", textContent:data.answer }),
+      data.sources.length ? el("div", { className:"muted", textContent:data.sources.map(s => `${s.source_id} = ${s.ref}`).join(" · ") }) : null,
+      raw(data));
+  } catch (error) { box.replaceChildren(notice(error.message, "error")); }
+  finally { $("ask").disabled = false; }
+}
+
+// Prague leaves summer time on 25.10.2026 at 03:00. The 02:00 hour happens twice, so it stays a choice.
+for (const name of ["at", "known"]) $(name).addEventListener("change", () => {
+  const value = $(name).value;
+  if (value < "2026-10-25T02:00") $(name + "-offset").value = "+02:00";
+  else if (value >= "2026-10-25T03:00") $(name + "-offset").value = "+01:00";
+});
+for (const text of ["What medication was administered?", "What dose of warfarin was administered?",
+  "Which prescriptions are active?", "Is the dosage appropriate?", "What is the patient's birth number?", "Was ibuprofen administered?"])
+  $("examples").append(el("button", { type:"button", textContent:text, onclick:() => { $("question").value = text; $("ask-form").requestSubmit(); } }));
+
+const reload = () => { $("answer").replaceChildren(); loadMedications(); };
+$("ask-form").addEventListener("submit", ask);
+$("load").addEventListener("click", reload);
+$("patient").addEventListener("change", reload);
+
+(async () => {
+  try {
+    const data = await api("/patients");
+    drugNames = data.drug_names;
+    for (const p of data.patients) $("patient").append(el("option", { value:p.id, textContent:`Patient ${p.id}` }));
+    if (data.patients.some(p => p.id === 8)) $("patient").value = "8";
+    if (data.patients.length) loadMedications();
+    else $("medications").replaceChildren(notice("No patients yet. Run: python -m scripts.import_data"));
+  } catch (error) { $("medications").replaceChildren(notice(error.message, "error")); }
+})();
+</script>
+</body>
+</html>

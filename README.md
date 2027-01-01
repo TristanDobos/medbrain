@@ -1,5 +1,13 @@
 # MedBrain
 
+## Test UI
+
+```bash
+python -m uvicorn app.main:app
+```
+
+Then open <http://localhost:8000>. For local testing only: there is no authentication.
+
 ## Deduplication and conflicts
 
 A dose can be reported twice: by the dispensing box (HL7) and by the nurses' app
