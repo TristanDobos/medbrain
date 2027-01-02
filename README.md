@@ -108,6 +108,10 @@ are sent to `OLLAMA_URL`, so keep it local.
 6. The model's selection only decides between doses and prescriptions. Every fact of
    that kind for the asked drugs is listed, and Python writes each sentence.
 
+Drug names come only from prescriptions and box (HL7) reports received by `known_at`.
+A code with no name by then is shown as `SUKL …`, and a question naming the drug will
+not find it.
+
 `status` is `answered`, `refused`, `insufficient_information` or `abstained`.
 
 ### Limitations

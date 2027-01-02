@@ -2,8 +2,11 @@
 
 import itertools
 import json
+import random
 import re
+from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, text
@@ -12,9 +15,10 @@ from app.db import Base, get_session
 from app.main import app, get_llm
 from app.models import Patient
 from app.normalize import parse_iso_utc
+from app.qa.llm import OllamaClient
 from scripts.import_data import read_manifest, run
 from tests import samples
-from tests.test_ask import FakeModel, select as choose
+from tests.test_ask import select as choose
 from tests.test_import import DATA, load, query
 
 needs_data = pytest.mark.skipif(
@@ -24,14 +28,35 @@ AT = "2026-10-24T12:00:00+02:00"
 
 
 @pytest.fixture
-def client_for():
-    def factory(sessions, model=None) -> TestClient:
+def ollama(monkeypatch):
+    """The real OllamaClient with its HTTP transport replaced.
+
+    `sent` holds the exact body of every request that would have reached Ollama.
+    """
+    server = SimpleNamespace(sent=[], reply=choose())
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        server.sent.append(request.content.decode())
+        return httpx.Response(200, json={"message": {"content": json.dumps(server.reply)}})
+
+    real_client = httpx.Client
+    fake = SimpleNamespace(
+        HTTPError=httpx.HTTPError,
+        Client=lambda **options: real_client(transport=httpx.MockTransport(handle), **options),
+    )
+    monkeypatch.setattr("app.qa.llm.httpx", fake)
+    return server
+
+
+@pytest.fixture
+def client_for(ollama):
+    def factory(sessions) -> TestClient:
         def override():
             with sessions() as session:
                 yield session
 
         app.dependency_overrides[get_session] = override
-        app.dependency_overrides[get_llm] = lambda: model or FakeModel(choose(("A1", ["S1"])))
+        app.dependency_overrides[get_llm] = OllamaClient
         return TestClient(app)
 
     yield factory
@@ -72,7 +97,7 @@ def leaked(birth_numbers, haystack: str) -> list[str]:
     ]
 
 
-def test_birth_numbers_never_leave_the_import(make_database, client_for):
+def test_birth_numbers_never_leave_the_import(make_database, client_for, ollama):
     number = "0001010009"
     # Also planted in free text, where a source system could put it.
     dasta = samples.dasta().replace(b"1-0-0-0", b"1-0-0-0 rc 000101/0009")
@@ -82,16 +107,17 @@ def test_birth_numbers_never_leave_the_import(make_database, client_for):
         ("hl7/a.hl7", 0, samples.hl7()),
         ("fhir/1.json", 0, samples.fhir(note="rc 000101 0009, rc 000101/0009")),
     ])
-    model = FakeModel(choose(("A1", ["S2"])))
-    responses = use_api(client_for(sessions, model), [1], AT, AT)
+    responses = use_api(client_for(sessions), [1], AT, AT)
 
-    assert model.prompts
-    for place in (dump_database(sessions), responses, "\n".join(model.prompts)):
+    assert ollama.sent
+    for place in (dump_database(sessions), responses, "\n".join(ollama.sent)):
         assert leaked([number], place) == []
 
 
 @needs_data
-def test_no_birth_number_of_the_data_package_appears_anywhere(make_database, client_for):
+def test_no_birth_number_of_the_data_package_appears_anywhere(
+    make_database, client_for, ollama
+):
     numbers = set()
     for path in DATA.rglob("*"):
         if path.suffix in (".hl7", ".json", ".xml"):
@@ -103,16 +129,42 @@ def test_no_birth_number_of_the_data_package_appears_anywhere(make_database, cli
     assert run(DATA, read_manifest(DATA), samples.KEY, sessions) == []
     with sessions() as session:
         ids = list(session.scalars(select(Patient.id)))
-    model = FakeModel(choose())
     now = "2026-10-27T00:00:00+01:00"
-    responses = use_api(client_for(sessions, model), ids, now, now)
+    responses = use_api(client_for(sessions), ids, now, now)
 
-    assert model.prompts
-    for place in (dump_database(sessions), responses, "\n".join(model.prompts)):
+    assert ollama.sent
+    for place in (dump_database(sessions), responses, "\n".join(ollama.sent)):
         assert leaked(numbers, place) == []
 
 
-def test_model_payload_is_unaffected_by_future_messages(make_database, client_for):
+@needs_data
+def test_random_import_order_gives_identical_answers(make_database, client_for, ollama):
+    """Database ids differ between imports, so patients are compared by pseudonym."""
+    entries = read_manifest(DATA)
+    now = "2026-10-27T00:00:00+01:00"
+    results = []
+    for order in (entries, random.Random(7).sample(entries, len(entries))):
+        sessions = make_database()
+        assert run(DATA, order, samples.KEY, sessions) == []
+        with sessions() as session:
+            ids = {p.pseudonym: p.id for p in session.scalars(select(Patient))}
+        client = client_for(sessions)
+        ollama.sent.clear()
+        answers = {}
+        for pseudonym, patient_id in sorted(ids.items()):
+            params = {"at": now, "known_at": now}
+            body = client.get(f"/patients/{patient_id}/medications", params=params).json()
+            del body["patient_id"]
+            question = {"question": "What was administered?", **params}
+            answers[pseudonym] = (
+                body,
+                client.post(f"/patients/{patient_id}/ask", json=question).json(),
+            )
+        results.append((answers, list(ollama.sent)))
+    assert results[0] == results[1]
+
+
+def test_model_payload_is_unaffected_by_future_messages(make_database, client_for, ollama):
     """Byte for byte what a system that never received them would send."""
     known = [("dasta/1.xml", 0, samples.dasta()), ("hl7/a.hl7", 0, samples.hl7("M1", dose="5"))]
     future = [
@@ -125,10 +177,43 @@ def test_model_payload_is_unaffected_by_future_messages(make_database, client_fo
     for files in (known, known + future):
         sessions = make_database()
         load(sessions, files)
-        model = FakeModel(choose(("A1", ["S2"])))
-        use_api(client_for(sessions, model), [1], AT, AT)  # AT is before minute 60
-        prompts.append(model.prompts)
+        ollama.sent.clear()
+        use_api(client_for(sessions), [1], AT, AT)  # AT is before minute 60
+        prompts.append(list(ollama.sent))
     assert prompts[0] == prompts[1] != []
+
+
+@pytest.mark.parametrize(
+    "ref, later",
+    [
+        ("dasta/1.xml", samples.dasta().replace(b"DRUG", b"LATERNAME")),
+        ("hl7/a.hl7", samples.hl7().replace(b"DRUG", b"LATERNAME")),
+    ],
+    ids=["prescription", "box report"],
+)
+def test_drug_name_received_later_is_not_sent(make_database, client_for, ollama, ref, later):
+    """A dose from the nurse app carries only a code; its name arrives afterwards."""
+    sessions = make_database()
+    load(sessions, [("fhir/1.json", 0, samples.fhir()), (ref, 60, later)])
+    client = client_for(sessions)
+    body = {"question": "What was administered?", "at": AT, "known_at": AT}
+
+    before = client.post("/patients/1/ask", json=body).text
+    assert "LATERNAME" not in before + ollama.sent[-1]
+    assert "SUKL 0094114" in ollama.sent[-1]
+
+    body["known_at"] = "2026-10-24T13:00:00+02:00"
+    client.post("/patients/1/ask", json=body)
+    assert "LATERNAME" in ollama.sent[-1]
+
+
+def test_box_report_names_its_drug_before_any_prescription(make_database, client_for, ollama):
+    sessions = make_database()
+    load(sessions, [("hl7/a.hl7", 0, samples.hl7())])
+    body = {"question": "Was DRUG given?", "at": AT, "known_at": AT}
+    client_for(sessions).post("/patients/1/ask", json=body)
+    (request,) = ollama.sent
+    assert "SUKL 0094114" not in request and "DRUG" in request
 
 
 @pytest.mark.parametrize(
@@ -153,6 +238,17 @@ def test_correction_received_before_its_original(make_database, client_for, orig
             "10.0000",
             f"{folder}/correction",
         )
+
+
+def test_newer_prescription_version_received_before_the_older_one(make_database, client_for):
+    newer = samples.dasta(version="2").replace(b"1-0-0-0", b"2-0-0-0")
+    sessions = make_database()
+    load(sessions, [("dasta/v2", 0, newer), ("dasta/v1", 60, samples.dasta(version="1"))])
+    client = client_for(sessions)
+    for known_at in (AT, "2026-10-24T14:00:00+02:00"):
+        body = client.get("/patients/1/medications", params={"at": AT, "known_at": known_at}).json()
+        (prescription,) = body["prescriptions"]
+        assert (prescription["dosage"], prescription["source"]["ref"]) == ("2-0-0-0", "dasta/v2")
 
 
 def test_deleted_dose_is_still_visible_in_the_past_in_any_import_order(make_database, client_for):

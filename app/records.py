@@ -36,6 +36,7 @@ class AdministrationRecord:
     order_id: str | None = None
     action: str | None = None
     administered_local: str | None = None
+    drug_name: str | None = None
     note: str | None = None
 
 

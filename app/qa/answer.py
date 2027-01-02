@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.medications import medications
-from app.models import MedicationOrder
+from app.models import MedicationAdministration, MedicationOrder, SourceMessage
 from app.normalize import redact
 from app.qa.facts import Fact, build_facts, local
 from app.qa.guard import fold, refusal_reason
@@ -79,12 +79,21 @@ REFUSALS = {
 _GENERIC = {"a", "any", "the", "medication", "medicine", "drug", "dose", "lek", "prescription"}
 
 
-def _drug_names(session: Session) -> dict[str, str]:
-    """SUKL code to name. A code list, so it is not limited by known_at."""
-    query = select(MedicationOrder.sukl_code, MedicationOrder.drug_name).order_by(
-        MedicationOrder.drug_name
-    )
-    return dict(session.execute(query.distinct()).all())
+def _drug_names(session: Session, known_at: datetime) -> dict[str, str]:
+    """SUKL code to name, from the messages received by known_at.
+
+    A prescription's name is preferred over the one in a box report.
+    """
+    names: dict[str, str] = {}
+    for table in (MedicationAdministration, MedicationOrder):
+        query = (
+            select(table.sukl_code, table.drug_name)
+            .join(SourceMessage, SourceMessage.id == table.source_message_id)
+            .where(SourceMessage.received_at <= known_at, table.drug_name.is_not(None))
+            .order_by(table.drug_name)
+        )
+        names.update(session.execute(query.distinct()).all())
+    return names
 
 
 def _named_codes(question: str, drug_names: dict[str, str]) -> set[str]:
@@ -142,7 +151,7 @@ def answer_question(
         return reply("refused", REFUSALS[reason], reason=reason)
 
     result = medications(session, patient_id, at, known_at)
-    drug_names = _drug_names(session)
+    drug_names = _drug_names(session, known_at)
     facts, sources = build_facts(result, drug_names)
     insufficient = (
         f"Insufficient information: nothing known by {local(known_at)} answers this for "

@@ -48,6 +48,7 @@ def parse(payload: bytes, received_at: datetime, key: bytes) -> ParsedMessage:
             administration_id, status = field(order, 3), field(segment, 20)
             if not administration_id or not status:
                 raise ValueError("ORC-3 or RXA-20 is empty")
+            code, _, rest = field(segment, 5).partition("^")
             dose, unit = normalize_dose(Decimal(field(segment, 6)), field(segment, 7))
             records.append(
                 AdministrationRecord(
@@ -57,7 +58,8 @@ def parse(payload: bytes, received_at: datetime, key: bytes) -> ParsedMessage:
                     pseudonym=pseudonym,
                     status=status,
                     action=action,
-                    sukl_code=normalize_sukl(field(segment, 5).split("^")[0]),
+                    sukl_code=normalize_sukl(code),
+                    drug_name=rest.split("^")[0] or None,
                     administered_at=administered_at,
                     administered_local=local,
                     time_status=time_status,

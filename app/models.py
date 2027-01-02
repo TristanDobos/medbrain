@@ -107,6 +107,8 @@ class MedicationAdministration(Base):
     action: Mapped[str | None] = mapped_column(String(1))
     status: Mapped[str] = mapped_column(String(32))
     sukl_code: Mapped[str] = mapped_column(String(7))
+    # HL7 RXA-5 display name. FHIR reports carry only the code.
+    drug_name: Mapped[str | None] = mapped_column(String(255))
     # UTC. NULL when the local time is ambiguous; see administered_local.
     administered_at: Mapped[datetime | None] = mapped_column(Timestamp)
     # HL7 RXA-3 as sent (Europe/Prague wall clock).
