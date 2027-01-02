@@ -58,7 +58,13 @@ def _prescription(fact_id: str, item: Prescription, source_id: str) -> Fact:
         f"(SUKL {item.sukl_code}), dosage {item.dosage}, route {item.route}, "
         f"status {item.status}, valid from {local(item.valid_from)}, until {until}. [{source_id}]"
     )
-    data = {"drug": item.drug_name, "dosage": item.dosage, "valid_from": local(item.valid_from)}
+    data = {
+        "type": "prescription",
+        "drug": item.drug_name,
+        "dosage": item.dosage,
+        "route": item.route,
+        "valid_from": local(item.valid_from),
+    }
     return Fact(fact_id, "prescription", item.sukl_code, text, data, (source_id,))
 
 
@@ -85,6 +91,7 @@ def _event(fact_id: str, event: AdministrationEvent, name: str, cited: tuple) ->
     if event.ambiguous_match:
         text += " Pairing is uncertain: this may be the same dose as another entry."
     data = {
+        "type": "dose given",
         "drug": name,
         "reports": [
             {

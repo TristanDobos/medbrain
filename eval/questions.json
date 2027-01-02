@@ -91,5 +91,15 @@
     "status": "answered",
     "contains": ["5 mg", "2.5 mg"],
     "excludes": ["10 mg"]
+  },
+  {
+    "name": "how a drug is prescribed",
+    "patient_of": "hl7/0001.hl7",
+    "question": "How is warfarin prescribed?",
+    "at": "2026-10-24T12:00:00+02:00",
+    "known_at": "2026-10-27T00:00:00+01:00",
+    "status": "answered",
+    "cites": ["dasta/2026-10-26.xml"],
+    "contains": ["1-0-0-0", "p.o."]
   }
 ]
