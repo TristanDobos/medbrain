@@ -3,7 +3,7 @@
 import xml.etree.ElementTree as ET
 from datetime import datetime
 
-from app.normalize import normalize_sukl, parse_iso_utc, pseudonymize
+from app.normalize import normalize_sukl, parse_iso_utc, pseudonymize, redact
 from app.records import OrderRecord, ParsedMessage
 
 NS = {"d": "urn:cz-mzcr:ns:dasta:ds4:ds_dasta"}
@@ -41,7 +41,8 @@ def _order(order: ET.Element, pseudonym: str) -> OrderRecord:
         status=status,
         sukl_code=normalize_sukl(text("kod_sukl")),
         drug_name=text("nazev"),
-        dosage=text("davkovani"),
+        # Free text, so it can hold identifiers.
+        dosage=redact(text("davkovani")),
         route=text("cesta"),
         valid_from=parse_iso_utc(text("platnost_od")),
         valid_to=parse_iso_utc(valid_to) if valid_to else None,
